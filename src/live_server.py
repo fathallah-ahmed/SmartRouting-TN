@@ -120,7 +120,11 @@ def list_runs():
         name = os.path.basename(os.path.dirname(cfg_path))
         with open(cfg_path) as f:
             cfg = json.load(f)
+        # Configs store absolute paths from the machine that trained them: fall back to
+        # models/<run>/ inside this project (e.g. in a fresh clone)
         model_dir = _resolve(cfg.get('model_dir', ''))
+        if not model_dir and os.path.isdir(project_path('models', name)):
+            model_dir = project_path('models', name)
         models = []
         if model_dir:
             ckpts = sorted(glob.glob(os.path.join(model_dir, 'checkpoint_ep*.pth')),

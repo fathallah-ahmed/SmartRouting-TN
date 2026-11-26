@@ -1,0 +1,23 @@
+{
+  "total_test_pairs": 40,
+  "rl_success_count": 38,
+  "rl_success_rate": 0.95,
+  "dijkstra_success_count": 40,
+  "dijkstra_success_rate": 1.0,
+  "both_success_count": 38,
+  "avg_distance_ratio": 1.581454037697218,
+  "std_distance_ratio": 0.9339043966149868,
+  "median_distance_ratio": 1.300579455962546,
+  "avg_time_ratio": 1.7661169762339548,
+  "std_time_ratio": 1.1342333435921674,
+  "median_time_ratio": 1.447194660366718,
+  "avg_cost_ratio": 1.7661159723839646,
+  "std_cost_ratio": 1.1342325248391127,
+  "median_cost_ratio": 1.4471939147031678,
+  "rl_avg_distance_km": 6.085364814231365,
+  "rl_avg_time_min": 7.713779195103643,
+  "rl_avg_cost": 3.356779350084448,
+  "dijkstra_avg_distance_km": 4.104467817199295,
+  "dijkstra_avg_time_min": 4.699713554320325,
+  "dijkstra_avg_cost": 2.045158541803774
+}
