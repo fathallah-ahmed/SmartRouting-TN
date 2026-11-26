@@ -1,4 +1,4 @@
-/* SmartRouting-QC live visualization: A = drive live, B = learn live. */
+/* SmartRouting-TN live visualization: A = drive live, B = learn live. */
 (() => {
   'use strict';
   const { QNet, RoutingEnv, decide, dijkstra, pathLength, pathTime } = window.RoutingAgent;
