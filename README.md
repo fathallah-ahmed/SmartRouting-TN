@@ -1,334 +1,180 @@
-# SmartRouting-QC: Comparing Deep RL vs Classical Algorithms for Route Optimization
+# SmartRouting: Deep RL route finding on the Tunis road network
 
-**A comparative study demonstrating why classical algorithms (A*) outperform Deep Reinforcement Learning (DQN) for shortest-path routing problems.**
+A Deep Q-Network (DQN) agent learns to drive from A to B on real road networks of
+**Tunis, Tunisia** and its municipalities (OpenStreetMap data), and is compared with the
+optimal routes of Dijkstra / A\*. Everything is done from a local web page: choose an area,
+train, watch the agent learn, evaluate it, drive with it, and manage runs.
 
-## 🎯 Project Overview
+![Driving a trip in La Marsa](docs/screenshots/drive-trip.jpg)
 
-This project implements and compares two approaches for route optimization on Quebec City's real road network:
-
-1. **Deep Q-Learning (DQN)** - Neural network-based reinforcement learning
-2. **A* Algorithm** - Classical graph search with heuristic
-
-### Key Finding: A* Dominates
-
-| Metric | DQN (200 nodes, 1000 episodes) | A* (5000+ nodes, instant) |
-|--------|-------------------------------|---------------------------|
-| **Success Rate (Training)** | 19% | 100% |
-| **Success Rate (Test)** | 0% | 100% |
-| **Training Time** | ~26 minutes | 0 seconds |
-| **Path Quality** | Suboptimal | Guaranteed optimal |
-| **Scalability** | Struggles at 200+ nodes | Works on 11,000+ nodes |
-
-## 📋 Requirements
+## 🚀 Quick start
 
 ```bash
-Python 3.8+
-See requirements.txt for dependencies
-```
-
-## 🚀 Installation
-
-```bash
-# Clone the repository
-git clone https://github.com/yourusername/SmartRouting-QC.git
-cd SmartRouting-QC
-
-# Install dependencies
 pip install -r requirements.txt
+python src/live_server.py
 ```
 
-## 📁 Project Structure
+Then open **http://localhost:8000**. The Tunis map is downloaded from OpenStreetMap the first
+time it is needed and cached in `data/`.
+
+## 🗺️ The web page
+
+### A · Conduire: watch the agent drive
+
+Pick a trained model, click A and B on its roads (shown in light blue), or pick a random
+test trip, and watch the agent drive step by step. At every intersection each candidate road
+shows its **Q-value** (what the agent expects to gain by taking it); the table explains the
+choice (road length, road type and speed, how much closer to B it gets, already visited?).
+The dotted line is the optimal route. The "brain" selector replays the same trip with any
+checkpoint (untrained, …, final) to see what training changed.
+
+![A decision at an intersection](docs/screenshots/drive-decision.jpg)
+
+### B · Entraîner: choose an area and watch it learn
+
+- **Area**: the built-in city of Tunis, or **+ Ajouter une zone**, by OSM name
+  (`La Marsa, Tunisia`, `Carthage, Tunisia`, …) or by clicking a centre and a radius on the
+  map. A progress bar follows the download, then the network is drawn by road type with its
+  size (intersections, km of main / secondary / local roads).
+- **Run settings**: name, map size, episodes, number of A→B trips, objective, what the agent
+  sees, anti-loop rule (see *Parameters* below).
+- **Live view**: learning curve (success rate and exploration ε), statistics per episode, and
+  episodes drawn on the map (blue = learned decision, orange = random exploration). *Fast*
+  mode trains at full speed and replays an episode every few seconds; *step-by-step* mode
+  waits for each decision to be drawn.
+- When training ends the model is saved and **evaluated automatically** on the test trips.
+
+| Choosing an area | Training live |
+|---|---|
+| ![Area preview](docs/screenshots/area.jpg) | ![Live training](docs/screenshots/learn.jpg) |
+
+### C · Résultats: evaluations and run management
+
+All runs with their test success and route quality, the detail of a run (parameters,
+metrics, success by trip length) and buttons to drive, re-evaluate or delete it.
+
+<img src="docs/screenshots/results.png" alt="Run results" width="360">
+
+## ⚙️ Parameters
+
+### Run settings (tab B, or `src/train.py`)
+
+| Setting | Page | CLI | Default | Meaning |
+|---|---|---|---|---|
+| Area | Zone | `--city` | `tunis` | Road network (built-in Tunis or an added area) |
+| Map size | Taille de la carte | `--small-graph-nodes` | small (500) | Small 500 / medium 3,000 intersections grown from the area centre, or the whole area |
+| Episodes | Épisodes | `--episodes` | 1500 (page) | Training trips driven by the agent |
+| Trips | Trajets A→B | `--n-pairs` | 200 | Random A→B pairs, 80 % training / 20 % test |
+| Trip distance | automatic | `--min/max-distance` | per size | Straight-line A–B distance; capped at 70 % of the area's diagonal |
+| Step limit | automatic | `--max-steps` | 200 / 300 / 500 | Intersections before an episode fails (small / medium / full) |
+| Objective | Objectif | `--objective` | `distance` | `distance` = shortest route, `time` = fastest route |
+| Views | Ce que l'agent voit | `--features` | none | Extra features, see below |
+| No U-turn | Pas de demi-tour | `--no-uturn` | on (page) | Cannot go straight back, except at a dead end |
+
+**What the agent sees.** Every candidate road is described by 8 base features (progress
+toward B per metre, remaining distance, current distance, road length, road cost, already
+visited, is B, steps used) plus optional groups:
+
+| View | `--features` | Adds |
+|---|---|---|
+| Direction vers B | `direction` | cos / sin of the angle between the road and B (left or right?) |
+| Aperçu au-delà | `lookahead` | dead end?, number of exits, best progress at the next intersection |
+| Nombre de passages | `visits` | how many times the next intersection was already visited |
+| Type de route | `roadtype` | road hierarchy level (main road → small street) and speed limit |
+
+### DQN hyper-parameters
+
+| Parameter | Value |
+|---|---|
+| Network | features → 128 → 128 → 1 (ReLU), one Q-value per candidate road |
+| Algorithm | Double DQN, experience replay, target network |
+| Learning rate | 0.0005 (Adam), gradient clipping 1.0 |
+| Discount γ | 0.99 |
+| Replay buffer / batch | 50,000 / 64 |
+| Target network update | every 10 episodes |
+| Loss | Huber (smooth L1) |
+| Exploration ε | 1.0 → 0.01, reached at 60 % of the episodes |
+
+**Reward.** `0.1 × (progress toward B − real cost of the road) − 0.1` per step, revisiting
+an intersection costs −1, −2, … −5 (growing with each pass), +100 at B, −10 on timeout.
+The real cost is the road length (`distance`) or its travel time expressed in metres at
+50 km/h (`time`). This is potential-based shaping: summed over a trip it equals
+0.1 × (start distance − total cost), so the best policy is exactly the cheapest route.
+
+## 📏 Metrics
+
+| Metric | Meaning |
+|---|---|
+| **Test success** | Share of test trips (never seen in training) where the agent reaches B within the step limit |
+| **Length vs optimal** | Agent route length ÷ Dijkstra route length, median over successful trips (1.00 = optimal) |
+| **Time vs optimal** | Same with travel time; the reference for the `time` objective |
+| **Success by trip length** | Test success split by the length of the optimal route |
+| **Training success** | Success over the last 100 training episodes |
+| **Exploration ε / loss** | Share of random moves, and the network's prediction error, during training |
+
+Dijkstra and A\* (with an admissible heuristic) always find the optimal route; they are the
+reference every metric is compared with.
+
+## 📊 Evaluations
+
+All runs: Double DQN, the hyper-parameters above, no U-turn rule, views
+`direction + lookahead + visits` (+ `roadtype` where noted). Evaluated on 20 % held-out trips.
+
+| Run | Area (intersections) | Episodes · trips | Objective | Test success | Length vs optimal | Time vs optimal |
+|---|---|---|---|---|---|---|
+| Small Tunis | Tunis centre (455) | 1500 · 200 | shortest (original reward) | **97.5 %** (39/40) | 1.22× | 1.31× |
+| La Marsa | La Marsa (3,960) | 1500 · 200 | shortest (original reward) | **100 %** (40/40) | 1.32× | 1.36× |
+| La Marsa | La Marsa (3,960) | 1500 · 200 | shortest (shaped reward) | 97.5 % (39/40) | **1.21×** | 1.31× |
+| La Marsa | La Marsa (3,960) | 1500 · 200 | fastest + `roadtype` | 95 % (38/40) | 1.30× | 1.45× |
+| Whole Tunis | Tunis (29,002) | 2000 · 500 | shortest (original reward) | 54 % (54/100) | 1.54× | 1.54× |
+
+**What the evaluations show**
+
+- **The extra views are what make the agent work.** With only the base features the agent
+  mostly wandered (around 55 % success on unseen trips of a large map and close to 200
+  U-turns per trip in earlier experiments); with the three views it reaches 95–100 % on
+  areas of a few thousand intersections, and the no-U-turn rule brings U-turns down to
+  about 0.3 per trip.
+- **The shaped reward improves route quality**: on the 39 La Marsa trips both versions
+  complete, the median detour drops from 1.31× to 1.21× the optimal, and the mean from
+  1.75× to 1.49×.
+- **The "fastest" objective makes the agent use main roads more**: 23 % of its kilometres
+  are on main or secondary roads (16 % with "shortest"), and its trips are the fastest in
+  absolute terms (7.7 min on average vs 8.0 and 8.7 min). The optimal fastest routes use
+  43 % main roads, so the agent only learned part of that strategy.
+- **Size matters**: on the whole of Tunis (29,000 intersections, trips up to 10 km) success
+  drops to 54 %. Smaller areas, more episodes or more trips help.
+- Dijkstra / A\* stay optimal on 100 % of trips with no training; the DQN finds B almost
+  always on medium areas but its routes remain 1.2–1.5× longer than optimal.
+
+Each run's full evaluation (per-trip CSV, summary, routes) is written to `results/<run>/`
+and shown in tab C.
+
+## 🧠 How it works
+
+- **Environment** (`src/env_routing.py`): state = current intersection and B; actions =
+  outgoing roads; reward as above.
+- **Agent** (`src/agent_rl.py`): one small network scores each candidate road from its
+  features, so the same network works at every intersection and on any map size.
+- **Baselines**: Dijkstra (`src/baseline.py`) and A\* (`src/astar_routing.py`).
+- **Web page** (`web/`, `src/live_server.py`): Leaflet map; the browser runs a JavaScript copy
+  of the environment and network (`web/agent.js`). `node tools/check_js_agent.js <run>`
+  checks that it takes exactly the same routes as Python (server running, run evaluated).
+
+## 📁 Project structure
 
 ```
-SmartRouting-QC/
-├── data/                       # Cached OSM data (auto-generated)
-├── models/                     # Trained DQN models
-├── results/                    # Evaluation results and figures
-│   ├── logs/                  # Training logs and metrics
-│   └── evaluation_results.csv # Performance comparison data
-├── src/
-│   ├── data_loader.py         # OSM data loading, preprocessing, subgraph creation
-│   ├── env_routing.py         # RL environment
-│   ├── agent_rl.py            # DQN agent implementation
-│   ├── astar_routing.py       # A* algorithm (NEW)
-│   ├── baseline.py            # Dijkstra baseline
-│   ├── train.py               # DQN training script
-│   ├── evaluate.py            # Evaluation and benchmarking
-│   └── visualize.py           # Visualization utilities
-├── compare_algorithms.py       # A* vs DQN comparison (NEW)
-├── requirements.txt
-└── README.md
+src/live_server.py        Web server: page, areas, live training, evaluation, run management
+src/train.py, evaluate.py Same from the command line (see README_TRAINING.md)
+src/env_routing.py        RL environment            src/agent_rl.py   DQN agent
+src/data_loader.py        Areas, OSM download, subgraphs, costs
+src/baseline.py, astar_routing.py   Dijkstra / A*
+web/                      The page (index.html, app.js, agent.js, style.css)
+tools/check_js_agent.js   Browser agent vs Python check
+docs/screenshots/         README images
+data/, models/, results/  Downloaded maps, trained models, run outputs (not versioned)
 ```
-
-## 🎓 Usage
-
-### Option 1: Use A* (Recommended) ✅
-
-Test A* algorithm on Quebec City's road network:
-
-```bash
-python src/astar_routing.py
-```
-
-**Output:**
-```
-[SUCCESS] Path found!
-   Hops: 132
-   Cost: 12.61
-   Distance: 24876m
-```
-
-**Why A*?**
-- ✅ 100% success rate
-- ✅ Guaranteed optimal paths
-- ✅ No training required
-- ✅ Industry standard (Google Maps, navigation systems)
-
-### Option 2: Try DQN (Educational) 📚
-
-Train DQN agent (for comparison/learning purposes):
-
-```bash
-# Train on small 200-node graph
-python src/train.py --small-graph-nodes 200 --episodes 1000
-```
-
-**Expected results:**
-- Training success: ~19%
-- Test success: ~0%
-- Training time: 25-30 minutes
-
-Evaluate the trained model:
-
-```bash
-python src/evaluate.py --model-path models/final_model.pth \
-    --use-small-graph --small-graph-nodes 200 \
-    --distance-weight 1.0 --time-weight 0.0 --quality-weight 0.0
-```
-
-### Option 3: Compare Both Algorithms
-
-Run comprehensive comparison:
-
-```bash
-# First train DQN
-python src/train.py --small-graph-nodes 200
-
-# Then compare
-python compare_algorithms.py
-```
-
-**Sample output:**
-```
-============================================================
-COMPARISON: A* vs DQN
-============================================================
-
-DQN (after 1000 episodes):
-  Success Rate: 9.0%
-  Avg Reward: -3508.6
-
-A* (no training needed):
-  Success Rate: 100.0%
-  Avg Cost: 2.41
-
-WINNER: A* 🎯
-```
-
-## 📊 Experimental Results
-
-### DQN Performance Analysis
-
-**Training Configuration:**
-- Graph size: 200 nodes, 490 edges
-- Episodes: 1,000
-- Learning rate: 0.00005
-- Reward function: Distance-based progress + goal bonus
-
-**Results:**
-
-| Graph Size | Training Success | Test Success | Training Time |
-|------------|-----------------|--------------|---------------|
-| 200 nodes | 19% | **0%** | 26 minutes |
-| 500 nodes | 9% | N/A | 29 minutes |
-| 5000 nodes | 3% | N/A | Failed (loss explosion) |
-
-**Key Issues Observed:**
-1. **Zero generalization**: 19% training success → 0% test success
-2. **Loss explosion**: Loss increased to 2-5 million (should decrease)
-3. **Poor scalability**: Performance degraded with larger graphs
-4. **No convergence**: Agent couldn't learn stable policies
-
-### A* Performance
-
-**Tested on:**
-- Full graph: 11,602 nodes, 31,552 edges ✅
-- 5000-node subgraph ✅
-- 200-node subgraph ✅
-
-**Results:**
-- Success rate: **100%** on all graph sizes
-- Path quality: **Optimal** (guaranteed)
-- Computation time: **Instant** (<1 second per route)
-
-## 🧠 Why DQN Failed
-
-### 1. **Problem Mismatch**
-Routing is a **solved problem** with optimal classical algorithms. DQN is designed for:
-- Games (Atari, Go) where optimal strategy is unknown
-- Robotics where environment dynamics are complex
-- Problems without closed-form solutions
-
-### 2. **State Space Explosion**
-- Even 200 nodes = 200² = 40,000 possible state-action pairs
-- DQN's neural network can't efficiently learn this mapping
-- Classical algorithms exploit graph structure directly
-
-### 3. **Sparse Rewards**
-- Agent only gets meaningful feedback when reaching goal (~19% of time)
-- Insufficient learning signal for gradient descent
-- A* uses admissible heuristic for every decision
-
-### 4. **Overfitting**
-- 19% success on training pairs
-- 0% success on test pairs
-- Agent memorized specific routes, didn't learn routing principles
-
-## � Implementation Details
-
-### DQN Architecture
-
-- **Input**: 9-dimensional state vector
-  - Current/goal node indices
-  - Distance to goal
-  - Steps taken, visited count
-  - Normalized lat/lon coordinates
-- **Hidden Layers**: 256 → 256 → 128 neurons (ReLU)
-- **Output**: Q-values for each node
-- **Training**: Experience replay, target network, ε-greedy exploration
-
-### A* Algorithm
-
-- **Heuristic**: Haversine distance (straight-line GPS distance)
-- **Admissibility**: Never overestimates true cost → guaranteed optimality
-- **Data Structure**: Priority queue (min-heap)
-- **Complexity**: O(E log V) where E = edges, V = nodes
-
-## � Cost Function
-
-Routes can be optimized for different criteria:
-
-```python
-Cost = w₁ × distance + w₂ × time + w₃ × road_quality
-```
-
-Where:
-- **Distance**: Edge length from OSM (meters)
-- **Time**: Estimated using distance/speed
-- **Road Quality**: Penalty/bonus based on highway type
-
-**Examples:**
-```bash
-# Optimize for distance only
-python src/train.py --distance-weight 1.0 --time-weight 0.0 --quality-weight 0.0
-
-# Optimize for time
-python src/train.py --distance-weight 0.2 --time-weight 0.7 --quality-weight 0.1
-```
-
-## 🎓 Key Learnings
-
-### When to Use DQN:
-- ✅ Complex, high-dimensional continuous control (robotics)
-- ✅ Games with unknown optimal strategies
-- ✅ Problems where classical algorithms don't exist
-- ✅ When approximate solutions are acceptable
-
-### When to Use Classical Algorithms (A*, Dijkstra):
-- ✅ **Shortest path problems** (like this project)
-- ✅ When optimal solutions exist and are required
-- ✅ When interpretability matters
-- ✅ When training time/data is limited
-- ✅ Production systems requiring reliability
-
-### Project Takeaway:
-**Not every problem needs deep learning.** This project demonstrates that understanding your problem domain and choosing the right algorithm is more important than using the latest ML techniques.
-
-## 🛠️ Advanced DQN Training (For Research)
-
-If you still want to experiment with DQN:
-
-```bash
-# Smallest viable graph
-python src/train.py --small-graph-nodes 100 --episodes 2000
-
-# More training
-python src/train.py --small-graph-nodes 200 --episodes 5000
-
-# Tune hyperparameters
-python src/train.py \
-    --small-graph-nodes 200 \
-    --learning-rate 0.00003 \
-    --epsilon-decay 0.9998 \
-    --episodes 3000
-```
-
-**Note**: Even with tuning, DQN is unlikely to match A*'s performance.
-
-## 📊 Visualization
-
-Plot training metrics:
-
-```python
-from src.visualize import plot_training_metrics
-plot_training_metrics('results/logs/training_metrics.json', 'results/figures')
-```
-
-Compare evaluation results:
-
-```python
-from src.visualize import plot_evaluation_metrics
-plot_evaluation_metrics('results/evaluation_results.csv', 'results/figures')
-```
-
-## 🤝 Contributing
-
-Contributions welcome! Potential improvements:
-- Compare against other RL algorithms (PPO, SAC, etc.)
-- Test Graph Neural Networks (GNN)
-- Add more classical baselines (Bidirectional Dijkstra, etc.)
-- Improve reward shaping for DQN
 
 ## 📄 License
 
-This project is open source and available under the MIT License.
-
-## 🙏 Acknowledgments
-
-- OpenStreetMap for providing road network data
-- OSMnx library for easy OSM data access
-- PyTorch for deep learning framework
-- Quebec City for being a great test case!
-
-## 📧 Contact
-
-For questions or feedback, please open an issue on GitHub.
-
----
-
-## 💡 Conclusion
-
-This project serves as an educational demonstration that:
-
-1. **Classical algorithms remain relevant** - Don't overlook proven methods
-2. **Problem selection matters** - DQN excels in some domains, fails in others
-3. **Benchmarking is crucial** - Always compare against simple baselines
-4. **Understand your problem** - Routing = solved problem → use A*/Dijkstra
-
-**For production route optimization: Use A\***
-
-**For learning about DRL: This project shows both successes and limitations**
-
----
-
-**Note**: First run will download Quebec City's road network from OpenStreetMap (~2-3 minutes). Subsequent runs use cached data.
+MIT. Map data © OpenStreetMap contributors.

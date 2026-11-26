@@ -120,10 +120,10 @@ if __name__ == "__main__":
     # Test the baseline
     print("Testing Dijkstra baseline...")
     
-    from data_loader import load_quebec_graph, preprocess_graph
+    from data_loader import load_city_graph, preprocess_graph
     
     # Load and preprocess graph
-    G = load_quebec_graph()
+    G = load_city_graph()
     G = preprocess_graph(G)
     
     # Get two random connected nodes

@@ -1,16 +1,25 @@
 """
-Data Loader Module for Quebec City Road Network
+Data Loader Module for the Tunis Road Network
 
-This module handles downloading and preprocessing OpenStreetMap data for Quebec City.
+This module handles downloading and preprocessing OpenStreetMap data for Tunis, Tunisia.
 It provides functions to load the road network graph and enrich it with routing costs.
 """
 
+import json
 import os
 import pickle
 import osmnx as ox
 import networkx as nx
 import numpy as np
 from typing import Tuple, List, Dict
+
+# Project root (folder containing src/), so default paths work from any directory
+PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+
+
+def project_path(*parts: str) -> str:
+    """Absolute path inside the project, e.g. project_path('data', 'tunis_graph.pkl')."""
+    return os.path.join(PROJECT_ROOT, *parts)
 
 
 # Default speed limits (km/h) for different road types when maxspeed is not available
@@ -50,43 +59,230 @@ ROAD_QUALITY = {
 }
 
 
-def load_quebec_graph(cache_path: str = "data/quebec_graph.pkl", force_download: bool = False) -> nx.MultiDiGraph:
-    """
-    Load or download the Quebec City road network from OpenStreetMap.
-    
-    Args:
-        cache_path: Path to cache the downloaded graph
-        force_download: If True, re-download even if cache exists
-        
-    Returns:
-        NetworkX MultiDiGraph of Quebec City road network
-    """
-    # Create data directory if it doesn't exist
-    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
-    
-    # Try to load from cache
+# ----------------------------------------------------------------------------- areas
+# An "area" is a road network the agent can train on: the built-in city of Tunis, or any
+# area added from the web page, either by OSM place name or by a centre + radius.
+# User areas are stored in data/areas.json and their graphs in data/areas/<id>.pkl.
+
+BUILTIN_AREAS = {
+    'tunis': {'label': 'Tunis', 'kind': 'place', 'place': 'Tunis, Tunisia', 'cache': 'tunis_graph.pkl',
+              'center': (36.8008, 10.1800), 'builtin': True},
+}
+MAX_AREA_KM2 = 400        # refuse place downloads larger than this (e.g. a whole country)
+DEFAULT_POINT_RADIUS = 3000
+
+
+def _areas_file() -> str:
+    return project_path('data', 'areas.json')
+
+
+def _load_user_areas() -> Dict:
+    try:
+        with open(_areas_file(), encoding='utf-8') as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return {}
+
+
+def _save_user_areas(areas: Dict):
+    os.makedirs(os.path.dirname(_areas_file()), exist_ok=True)
+    with open(_areas_file(), 'w', encoding='utf-8') as f:
+        json.dump(areas, f, indent=2, ensure_ascii=False)
+
+
+class _AreaRegistry:
+    """Dict-like view of all areas (built-in + user), re-read on every access."""
+
+    def _all(self) -> Dict:
+        return {**BUILTIN_AREAS, **_load_user_areas()}
+
+    def __getitem__(self, key):
+        return self._all()[key]
+
+    def __contains__(self, key):
+        return key in self._all()
+
+    def __iter__(self):
+        return iter(self._all())
+
+    def items(self):
+        return self._all().items()
+
+    def get(self, key, default=None):
+        return self._all().get(key, default)
+
+
+CITIES = _AreaRegistry()  # kept name: callers use CITIES[area_id]
+
+
+def city_cache_path(city: str) -> str:
+    return project_path('data', CITIES[city]['cache'])
+
+
+def nearest_node(G: nx.MultiDiGraph, lat: float, lon: float):
+    k = np.cos(np.radians(lat))
+    return min(G.nodes, key=lambda n: (G.nodes[n]['y'] - lat) ** 2 + ((G.nodes[n]['x'] - lon) * k) ** 2)
+
+
+def _with_retry(fn, what: str, on_retry=None):
+    """The public Overpass/Nominatim servers are often busy: retry with backoff."""
+    import time
+    for attempt in range(4):
+        try:
+            return fn()
+        except Exception as e:
+            if attempt == 3:
+                raise RuntimeError(f"Could not download {what} ({e.__class__.__name__}: {str(e)[:200]})") from e
+            wait = 20 * (attempt + 1)
+            print(f"  download failed ({e.__class__.__name__}), retrying in {wait} s...", flush=True)
+            if on_retry:
+                on_retry(attempt + 2, wait)
+            time.sleep(wait)
+
+
+def _download_area_graph(area: Dict, on_retry=None) -> nx.MultiDiGraph:
+    if area['kind'] == 'point':
+        lat, lon = area['center']
+        return _with_retry(lambda: ox.graph_from_point((lat, lon), dist=area['radius_m'], network_type='drive'),
+                           area['label'], on_retry)
+    return _with_retry(lambda: ox.graph_from_place(area['place'], network_type='drive'), area['label'], on_retry)
+
+
+def load_city_graph(city: str = 'tunis', cache_path: str = None, force_download: bool = False) -> nx.MultiDiGraph:
+    """Load (or download once) the road network of an area."""
+    area = CITIES[city]
+    cache_path = cache_path or city_cache_path(city)
     if not force_download and os.path.exists(cache_path):
-        print(f"Loading cached graph from {cache_path}...")
-        with open(cache_path, 'rb') as f:
-            G = pickle.load(f)
-        print(f"Loaded graph with {len(G.nodes)} nodes and {len(G.edges)} edges")
-        return G
-    
-    # Download from OpenStreetMap
-    print("Downloading Quebec City road network from OpenStreetMap...")
-    print("This may take a few minutes...")
-    
-    # Download the graph for Quebec City
-    # Using drive network to get roads suitable for vehicles
-    G = ox.graph_from_place("Quebec City, Canada", network_type='drive')
-    
-    print(f"Downloaded graph with {len(G.nodes)} nodes and {len(G.edges)} edges")
-    
-    # Save to cache
-    print(f"Saving graph to {cache_path}...")
+        return load_graph(cache_path)
+    print(f"Downloading {area['label']} road network from OpenStreetMap...")
+    G = _download_area_graph(area)
+    os.makedirs(os.path.dirname(cache_path), exist_ok=True)
     with open(cache_path, 'wb') as f:
         pickle.dump(G, f)
-    
+    return G
+
+
+def _slug(text: str) -> str:
+    import re
+    import unicodedata
+    t = unicodedata.normalize('NFKD', text).encode('ascii', 'ignore').decode().lower()
+    t = re.sub(r'[^a-z0-9]+', '_', t).strip('_')
+    return (t or 'zone')[:30]
+
+
+ROAD_CLASSES = (('main', 'Grands axes', 0.8), ('secondary', 'Routes secondaires', 0.4), ('local', 'Rues locales', 0.0))
+
+
+def road_class(highway) -> str:
+    from env_routing import ROAD_LEVEL
+    if isinstance(highway, list):
+        highway = highway[0]
+    level = ROAD_LEVEL.get(highway, 0.2)
+    return next(key for key, _, lo in ROAD_CLASSES if level >= lo)
+
+
+def network_stats(G: nx.MultiDiGraph) -> Dict:
+    """Intersections, road segments and km of road by class (each two-way street counted once)."""
+    seen, km = set(), {key: 0.0 for key, _, _ in ROAD_CLASSES}
+    for u, v, d in G.edges(data=True):
+        pair = (min(u, v), max(u, v))
+        if pair in seen:
+            continue
+        seen.add(pair)
+        km[road_class(d.get('highway'))] += d.get('length', 0.0) / 1000.0
+    return {'nodes': G.number_of_nodes(), 'segments': len(seen), 'km_total': round(sum(km.values()), 1),
+            'km_by_class': {k: round(v, 1) for k, v in km.items()}}
+
+
+def add_area(kind: str, name: str = None, lat: float = None, lon: float = None,
+             radius_m: float = DEFAULT_POINT_RADIUS, label: str = None, progress=None) -> Dict:
+    """
+    Download a new area and register it.
+
+    kind='place': an OSM place name, e.g. "La Marsa, Tunisia" (refused above MAX_AREA_KM2;
+                  places OSM only knows as a point fall back to a circle of DEFAULT_POINT_RADIUS).
+    kind='point': a circle of radius_m metres around (lat, lon).
+    progress(stage, text): optional callback, stages 'geocode', 'download', 'stats', 'save'.
+    """
+    step = progress or (lambda stage, text: None)
+    if kind == 'place':
+        step('geocode', f'Recherche de « {name} » sur OpenStreetMap')
+        if not name or not name.strip():
+            raise ValueError('nom de lieu vide')
+        name = name.strip()
+        gdf = _with_retry(lambda: ox.geocode_to_gdf(name), name,
+                          lambda n, wait: step('geocode', f'Serveur OpenStreetMap occupé : essai {n}/4 dans {wait} s'))
+        geom = gdf.geometry.iloc[0]
+        if geom.geom_type in ('Polygon', 'MultiPolygon'):
+            km2 = float(gdf.to_crs(gdf.estimate_utm_crs()).area.iloc[0]) / 1e6
+            if km2 > MAX_AREA_KM2:
+                raise ValueError(f'« {name} » couvre {km2:.0f} km², trop grand (max {MAX_AREA_KM2} km²). '
+                                 f'Choisissez une ville plus petite ou une zone sur la carte.')
+            c = geom.centroid
+            area = {'label': label or name.split(',')[0].strip(), 'kind': 'place', 'place': name,
+                    'center': (c.y, c.x), 'km2': round(km2, 1)}
+        else:  # OSM only has a point for this place: take a circle around it
+            c = geom.centroid
+            area = {'label': label or name.split(',')[0].strip(), 'kind': 'point', 'place': name,
+                    'center': (c.y, c.x), 'radius_m': DEFAULT_POINT_RADIUS}
+    elif kind == 'point':
+        radius_m = float(radius_m)
+        if not (300 <= radius_m <= 10000):
+            raise ValueError('rayon entre 300 m et 10 km')
+        area = {'label': label or f'Zone {lat:.3f}, {lon:.3f} ({radius_m / 1000:.1f} km)', 'kind': 'point',
+                'center': (float(lat), float(lon)), 'radius_m': radius_m}
+    else:
+        raise ValueError(f'unknown area kind {kind}')
+
+    user = _load_user_areas()
+    base = _slug(area['label'])
+    area_id, i = base, 2
+    while area_id in BUILTIN_AREAS or area_id in user:
+        area_id, i = f'{base}_{i}', i + 1
+    area['cache'] = f'areas/{area_id}.pkl'
+
+    step('download', 'Téléchargement des routes et construction du réseau')
+    G = _download_area_graph(area, lambda n, wait: step(
+        'download', f'Serveur OpenStreetMap occupé : essai {n}/4 dans {wait} s'))
+    step('stats', 'Analyse du réseau')
+    if len(G) < 30:
+        raise ValueError(f'trop peu de routes dans « {area["label"]} » ({len(G)} intersections)')
+    lats = [d['y'] for _, d in G.nodes(data=True)]
+    lons = [d['x'] for _, d in G.nodes(data=True)]
+    area.update(nodes=len(G), bbox=[min(lats), min(lons), max(lats), max(lons)], stats=network_stats(G))
+    step('save', 'Enregistrement')
+    path = project_path('data', area['cache'])
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, 'wb') as f:
+        pickle.dump(G, f)
+    user[area_id] = area
+    _save_user_areas(user)
+    return dict(area, id=area_id)
+
+
+def delete_area(area_id: str):
+    if area_id in BUILTIN_AREAS:
+        raise ValueError('la zone intégrée ne peut pas être supprimée')
+    user = _load_user_areas()
+    if area_id not in user:
+        raise ValueError('zone introuvable')
+    path = project_path('data', user[area_id]['cache'])
+    if os.path.exists(path):
+        os.remove(path)
+    del user[area_id]
+    _save_user_areas(user)
+
+
+def load_graph(cache_path: str = None, force_download: bool = False, place: str = None) -> nx.MultiDiGraph:
+    """Load a cached road network (downloads go through load_city_graph)."""
+    if cache_path is None:
+        cache_path = city_cache_path('tunis')
+    if force_download or not os.path.exists(cache_path):
+        return load_city_graph('tunis', cache_path, force_download=True)
+    print(f"Loading cached graph from {cache_path}...")
+    with open(cache_path, 'rb') as f:
+        G = pickle.load(f)
+    print(f"Loaded graph with {len(G.nodes)} nodes and {len(G.edges)} edges")
     return G
 
 
@@ -214,6 +410,7 @@ def get_random_node_pairs(G: nx.MultiDiGraph,
     np.random.seed(seed)
     nodes = list(G.nodes())
     pairs = []
+    seen = set()
     
     print(f"Generating {n_pairs} random node pairs...")
     
@@ -246,7 +443,8 @@ def get_random_node_pairs(G: nx.MultiDiGraph,
         distance = 6371000 * c  # Earth radius in meters
         
         # Check distance constraints
-        if min_distance <= distance <= max_distance:
+        if min_distance <= distance <= max_distance and (start, goal) not in seen:
+            seen.add((start, goal))  # no duplicates -> no train/test leakage
             pairs.append((start, goal))
     
     if len(pairs) < n_pairs:
@@ -260,7 +458,8 @@ def get_random_node_pairs(G: nx.MultiDiGraph,
 def create_small_graph(G: nx.MultiDiGraph, 
                        n_nodes: int = 500,
                        center_node: int = None,
-                       seed: int = 42) -> nx.MultiDiGraph:
+                       seed: int = 42,
+                       center_latlon: Tuple[float, float] = None) -> nx.MultiDiGraph:
     """
     Create a smaller connected subgraph using BFS expansion.
     
@@ -288,10 +487,13 @@ def create_small_graph(G: nx.MultiDiGraph,
     
     # If requesting more nodes than available, use all
     if n_nodes >= len(G_connected.nodes):
-        print(f"Using entire connected component ({len(G_connected.nodes)} nodes)")
-        return G_connected.copy()
+        largest_scc = max(nx.strongly_connected_components(G_connected), key=len)
+        print(f"Using entire map: largest strongly connected component ({len(largest_scc)} nodes)")
+        return G.subgraph(largest_scc).copy()
     
-    # Pick random starting node
+    # Grow from a given location (e.g. a city centre), else from a random node
+    if center_latlon is not None:
+        center_node = nearest_node(G_connected, *center_latlon)
     if center_node is None or center_node not in G_connected:
         center_node = np.random.choice(list(G_connected.nodes()))
     
@@ -324,10 +526,37 @@ def create_small_graph(G: nx.MultiDiGraph,
     
     # Create the subgraph
     subgraph = G.subgraph(subgraph_nodes).copy()
+
+    # Keep only the largest strongly connected component so every node can
+    # reach every other node (no one-way dead ends that trap the agent).
+    largest_scc = max(nx.strongly_connected_components(subgraph), key=len)
+    if len(largest_scc) < len(subgraph):
+        print(f"Keeping largest strongly connected component: "
+              f"{len(largest_scc)}/{len(subgraph)} nodes")
+        subgraph = subgraph.subgraph(largest_scc).copy()
     
     print(f"Created subgraph with {len(subgraph.nodes)} nodes and {len(subgraph.edges)} edges")
     
     return subgraph
+
+
+def build_graph_from_config(cfg: Dict) -> nx.MultiDiGraph:
+    """
+    Build the exact graph a training run used, from its config (train_config.json or the
+    train.py arguments). Single place for this, so training, evaluation, the comparison
+    script and the live page always agree.
+    """
+    city = cfg.get('city') or 'tunis'
+    cache = cfg.get('graph_cache')
+    if not cache or not os.path.exists(cache):
+        cache = city_cache_path(city)
+    print(f"Loading {CITIES[city]['label']} road network...")
+    G = load_city_graph(city, cache)
+    if cfg.get('use_small_graph', True):
+        G = create_small_graph(G, n_nodes=cfg['small_graph_nodes'], seed=cfg['seed'],
+                               center_latlon=tuple(CITIES[city]['center']))
+    return preprocess_graph(G, distance_weight=cfg['distance_weight'],
+                            time_weight=cfg['time_weight'], quality_weight=cfg['quality_weight'])
 
 
 def split_train_test(pairs: List[Tuple[int, int]], 
@@ -364,7 +593,7 @@ if __name__ == "__main__":
     print("Testing data loader...")
     
     # Load graph
-    G = load_quebec_graph()
+    G = load_city_graph()
     
     # Preprocess
     G = preprocess_graph(G)

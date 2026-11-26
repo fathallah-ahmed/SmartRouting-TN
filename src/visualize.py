@@ -50,8 +50,8 @@ def plot_route_comparison(graph: nx.MultiDiGraph,
         center_lat = np.mean([graph.nodes[n]['y'] for n in dijkstra_path])
         center_lon = np.mean([graph.nodes[n]['x'] for n in dijkstra_path])
     else:
-        # Default to Quebec City center
-        center_lat, center_lon = 46.8139, -71.2080
+        # Default to Tunis city centre
+        center_lat, center_lon = 36.8008, 10.1800
     
     # Create map
     m = folium.Map(
@@ -328,45 +328,33 @@ def create_sample_route_visualizations(graph: nx.MultiDiGraph,
         output_dir: Directory to save maps
         n_samples: Number of sample routes to visualize
     """
-    from env_routing import RoutingEnv
-    from agent_rl import DQNAgent
-    from baseline import dijkstra_path
-    
-    # Load results
-    df = pd.read_csv(results_csv)
-    both_success = df[(df['rl_success']) & (df['dijkstra_success'])]
-    
-    if len(both_success) == 0:
+    # evaluate.py saves the actual RL and Dijkstra paths next to the CSV
+    paths_file = results_csv.replace('.csv', '_paths.json')
+    if not os.path.exists(paths_file):
+        print(f"{paths_file} not found. Re-run src/evaluate.py to save the paths.")
+        return
+    with open(paths_file) as f:
+        routes = [r for r in json.load(f) if r['rl_success'] and r['dijkstra_path']]
+
+    if not routes:
         print("No successful routes to visualize.")
         return
-    
-    # Sample routes
-    samples = both_success.sample(min(n_samples, len(both_success)))
-    
-    print(f"\nCreating {len(samples)} sample route visualizations...")
-    
-    for idx, row in samples.iterrows():
-        start, goal = int(row['start']), int(row['goal'])
-        
-        # Get Dijkstra path
-        dijkstra_path_nodes = dijkstra_path(graph, start, goal, weight='cost')
-        
-        # For RL path, we need to re-run the agent
-        # This is a simplified version - in practice, you'd store paths during evaluation
-        # For now, we'll just visualize Dijkstra path
-        # TODO: Store RL paths during evaluation for visualization
-        
-        output_path = os.path.join(output_dir, f'route_sample_{idx}.html')
-        
+
+    rng = np.random.default_rng(0)
+    picks = rng.choice(len(routes), size=min(n_samples, len(routes)), replace=False)
+    print(f"\nCreating {len(picks)} sample route visualizations...")
+
+    for idx in picks:
+        r = routes[idx]
         plot_route_comparison(
             graph,
-            rl_path=dijkstra_path_nodes,  # Placeholder - would be actual RL path
-            dijkstra_path=dijkstra_path_nodes,
-            output_path=output_path,
-            title=f"Route {idx}: {start} → {goal}"
+            rl_path=r['rl_path'],
+            dijkstra_path=r['dijkstra_path'],
+            output_path=os.path.join(output_dir, f'route_sample_{idx}.html'),
+            title=f"Route {idx}: {r['start']} → {r['goal']}"
         )
-    
-    print(f"Saved {len(samples)} route visualizations to {output_dir}")
+
+    print(f"Saved {len(picks)} route visualizations to {output_dir}")
 
 
 if __name__ == "__main__":

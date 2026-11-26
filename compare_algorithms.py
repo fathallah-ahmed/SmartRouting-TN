@@ -12,14 +12,15 @@ import numpy as np
 from pathlib import Path
 from typing import List, Tuple, Dict
 
-# Add src to path
-sys.path.insert(0, 'src')
+# Add src to path (works from any directory)
+ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / 'src'))
 
-from data_loader import load_quebec_graph, preprocess_graph, create_small_graph
+from data_loader import build_graph_from_config
 from astar_routing import astar_route, compare_path_metrics
 
 
-def load_test_pairs(path: str = "results/logs/train_test_splits.json") -> Tuple[List, List]:
+def load_test_pairs(path: str = str(ROOT / "results/logs/train_test_splits.json")) -> Tuple[List, List]:
     """Load the train/test node pairs from previous DQN run."""
     with open(path, 'r') as f:
         data = json.load(f)
@@ -84,7 +85,7 @@ def test_astar_performance(G, node_pairs: List[Tuple[int, int]],
     return results
 
 
-def load_dqn_results(path: str = "results/logs/training_metrics.json") -> Dict:
+def load_dqn_results(path: str = str(ROOT / "results/logs/training_metrics.json")) -> Dict:
     """Load DQN training results for comparison."""
     try:
         with open(path, 'r') as f:
@@ -108,14 +109,11 @@ def main():
     print("A* vs DQN ROUTING COMPARISON")
     print("="*60)
     
-    # Load graph
-    print("\n1. Loading Quebec City road network...")
-    G = load_quebec_graph(cache_path='data/quebec_graph.pkl')
-    G = preprocess_graph(G)
-    
-    # Create same subgraph as DQN training
-    print("\n2. Creating 5000-node subgraph (same as DQN training)...")
-    G_small = create_small_graph(G, n_nodes=5000, seed=42)
+    # Build the same graph as the DQN training (read from the saved training config)
+    print("\n1-2. Loading the road network used by the DQN training...")
+    with open(ROOT / 'results/logs/train_config.json') as f:
+        cfg = json.load(f)
+    G_small = build_graph_from_config(cfg)
     
     # Load test pairs
     print("\n3. Loading test pairs from DQN training...")

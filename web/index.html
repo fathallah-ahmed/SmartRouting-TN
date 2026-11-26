@@ -1,0 +1,230 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SmartRouting-QC · Agent en direct</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <aside id="side">
+    <header>
+      <h1>SmartRouting-QC</h1>
+      <p class="muted">Agent DQN sur le réseau routier de Tunis</p>
+      <nav class="tabs" role="tablist">
+        <button role="tab" class="tab active" data-tab="drive" aria-selected="true">A · Conduire</button>
+        <button role="tab" class="tab" data-tab="learn" aria-selected="false">B · Entraîner</button>
+        <button role="tab" class="tab" data-tab="results" aria-selected="false">C · Résultats</button>
+      </nav>
+    </header>
+
+    <!-- ===================== A. DRIVE ===================== -->
+    <section id="tab-drive" class="panel">
+      <div class="row2">
+        <label>Carte / entraînement
+          <select id="runSel"></select>
+        </label>
+        <label>Cerveau (modèle)
+          <select id="modelSel"></select>
+        </label>
+      </div>
+      <p class="sees" id="modelSees"></p>
+      <p class="hint" id="driveHint">Cliquez sur la carte pour placer <b>A</b> (départ), puis <b>B</b> (arrivée).</p>
+      <div class="btns">
+        <button id="randBtn" class="ghost">Trajet de test au hasard</button>
+        <button id="clearBtn" class="ghost">Effacer</button>
+      </div>
+      <div class="btns">
+        <button id="playBtn" class="primary" disabled>▶ Lancer</button>
+        <button id="stepBtn" disabled>⏭ Un pas</button>
+        <button id="restartBtn" disabled>↺ Recommencer</button>
+      </div>
+      <label class="slider">Vitesse <span id="speedLbl">4 pas/s</span>
+        <input id="speed" type="range" min="0" max="6" value="2">
+      </label>
+      <label class="check"><input id="showDij" type="checkbox" checked> Afficher le chemin optimal (Dijkstra)</label>
+      <label class="check"><input id="follow" type="checkbox" checked> Suivre l'agent (zoom sur l'intersection)</label>
+
+      <div class="stats" id="driveStats">
+        <div><span>Étape</span><b id="sStep">–</b></div>
+        <div><span>Distance restante</span><b id="sDist">–</b></div>
+        <div><span>Parcouru</span><b id="sTravel">–</b></div>
+        <div><span>Récompense</span><b id="sReward">–</b></div>
+      </div>
+      <div id="result" class="result" hidden></div>
+
+      <h2>Décision à cette intersection</h2>
+      <p class="muted small">Chaque route possible reçoit une note Q (ce que l'agent espère gagner en la prenant). Il choisit la plus haute.</p>
+      <table class="cands" id="candTable">
+        <thead><tr><th>Route</th><th>Note Q</th><th>Rapproche de</th><th></th></tr></thead>
+        <tbody><tr><td colspan="4" class="muted">Placez A et B pour commencer.</td></tr></tbody>
+      </table>
+    </section>
+
+    <!-- ===================== B. LEARN ===================== -->
+    <section id="tab-learn" class="panel" hidden>
+      <div id="learnSetup">
+        <label>Nom du run (sauvegardé sous ce nom)
+          <input id="runName" type="text" maxlength="40" pattern="[A-Za-z0-9_\-]+" spellcheck="false">
+        </label>
+        <fieldset class="mode area">
+          <legend>Zone</legend>
+          <select id="areaSel" aria-label="Zone"></select>
+          <p class="muted small" id="areaInfo"></p>
+          <div class="btns">
+            <button id="addAreaBtn" class="ghost">+ Ajouter une zone</button>
+            <button id="delAreaBtn" class="ghost danger" hidden>Supprimer cette zone</button>
+          </div>
+          <div id="areaForm" hidden>
+            <label class="check"><input type="radio" name="areaKind" value="place" checked> <span><b>Par nom</b> : une ville ou une commune</span></label>
+            <label class="check"><input type="radio" name="areaKind" value="point"> <span><b>Sur la carte</b> : un centre et un rayon</span></label>
+            <div id="areaByName">
+              <input id="placeIn" type="text" list="placeList" placeholder="ex. La Marsa, Tunisia" spellcheck="false">
+              <datalist id="placeList">
+                <option value="La Marsa, Tunisia"><option value="Carthage, Tunisia"><option value="Le Bardo, Tunisia">
+                <option value="La Goulette, Tunisia"><option value="Ariana, Tunisia"><option value="Ben Arous, Tunisia">
+                <option value="Sidi Bou Said, Tunisia"><option value="Sfax, Tunisia"><option value="Sousse, Tunisia">
+                <option value="Monastir, Tunisia"><option value="Nabeul, Tunisia"><option value="Hammamet, Tunisia">
+                <option value="Bizerte, Tunisia"><option value="Kairouan, Tunisia"><option value="Gabès, Tunisia">
+              </datalist>
+            </div>
+            <div id="areaByPoint" hidden>
+              <p class="hint" id="pointHint">Cliquez sur la carte pour placer le centre de la zone.</p>
+              <label class="slider">Rayon <span id="radiusLbl">2,0 km</span>
+                <input id="radiusIn" type="range" min="500" max="5000" step="100" value="2000">
+              </label>
+            </div>
+            <label style="margin-top:8px">Nom affiché (facultatif)
+              <input id="areaLabelIn" type="text" maxlength="40" placeholder="ex. Centre-ville">
+            </label>
+            <div class="btns">
+              <button id="dlAreaBtn" class="primary">Télécharger la zone</button>
+              <button id="cancelAreaBtn">Annuler</button>
+            </div>
+          </div>
+          <div id="areaProgress" hidden>
+            <div class="progress" role="progressbar" aria-valuemin="0" aria-valuemax="100"><div class="fill" id="areaFill"></div></div>
+            <p class="small" id="areaStep"></p>
+          </div>
+          <p class="hint" id="areaStatus" hidden></p>
+          <div id="areaSummary" hidden>
+            <p class="small"><b id="asNodes"></b> intersections · <b id="asKm"></b> km de routes</p>
+            <table class="bins" id="asClasses"><tbody></tbody></table>
+            <div class="legend">
+              <span><i class="sw" style="border-color:#184f95;border-top-width:3px"></i>Grands axes</span>
+              <span><i class="sw" style="border-color:#5b9be8"></i>Secondaires</span>
+              <span><i class="sw" style="border-color:#a8a7a1"></i>Rues locales</span>
+            </div>
+          </div>
+        </fieldset>
+        <div class="row2" style="margin-top:10px">
+          <label>Taille de la carte
+            <select id="sizeSel">
+              <option value="small" selected>Petite (500 intersections)</option>
+              <option value="medium">Moyenne (3 000)</option>
+              <option value="full">Zone entière</option>
+            </select>
+          </label>
+          <label>Épisodes
+            <input id="epIn" type="number" min="50" max="20000" step="50" value="1500">
+          </label>
+        </div>
+        <label style="margin-top:10px">Trajets A→B générés (80 % entraînement, 20 % test)
+          <input id="pairsIn" type="number" min="50" max="5000" step="50" value="200">
+        </label>
+        <fieldset class="mode">
+          <legend>Objectif : le meilleur trajet, c'est…</legend>
+          <label class="check"><input type="radio" name="objective" value="distance" checked> <span><b>Le plus court</b> : le moins de kilomètres</span></label>
+          <label class="check"><input type="radio" name="objective" value="time"> <span><b>Le plus rapide</b> : le moins de temps. Les grands axes, plus rapides, deviennent intéressants quand B est loin</span></label>
+        </fieldset>
+        <fieldset class="mode">
+          <legend>Ce que l'agent voit à chaque intersection</legend>
+          <p class="muted small">Toujours : rapprochement de B par mètre, distance restante, longueur et coût de la route, déjà visitée ?, est-ce B ?, étapes utilisées.</p>
+          <label class="check"><input type="checkbox" name="feat" value="direction"> <span><b>Direction vers B</b> : angle entre la route et B (B est-il à gauche ou à droite ?)</span></label>
+          <label class="check"><input type="checkbox" name="feat" value="lookahead"> <span><b>Aperçu au-delà</b> : la route mène-t-elle à une impasse ? combien de sorties ? meilleur rapprochement possible à l'intersection suivante</span></label>
+          <label class="check"><input type="checkbox" name="feat" value="visits"> <span><b>Nombre de passages</b> : combien de fois l'agent est déjà passé par là (contre les boucles)</span></label>
+          <label class="check"><input type="checkbox" name="feat" value="roadtype"> <span><b>Type de route</b> : grand axe ou petite rue, et sa vitesse (utile avec « le plus rapide »)</span></label>
+        </fieldset>
+        <fieldset class="mode">
+          <legend>Règles contre les allers-retours</legend>
+          <label class="check"><input type="checkbox" id="noUturn" checked> <span><b>Pas de demi-tour immédiat</b> : l'agent ne peut pas reprendre la route d'où il vient, sauf dans une impasse</span></label>
+          <p class="muted small">Toujours actif : repasser au même endroit coûte de plus en plus cher (−1, −2, … jusqu'à −5).</p>
+        </fieldset>
+        <button id="trainBtn" class="primary wide">Démarrer l'entraînement</button>
+      </div>
+      <div class="btns" id="learnCtl" hidden>
+        <button id="pauseBtn">⏸ Pause</button>
+        <button id="stopBtn">⏹ Arrêter</button>
+      </div>
+      <p class="hint" id="learnStatus">Aucun entraînement en cours.</p>
+
+      <fieldset class="mode">
+        <legend>Affichage</legend>
+        <label class="check"><input type="radio" name="mode" value="fast" checked> Rapide : l'entraînement va à pleine vitesse, un épisode est montré régulièrement</label>
+        <label class="check"><input type="radio" name="mode" value="live"> Pas à pas : chaque décision en direct (l'entraînement attend l'affichage)</label>
+        <label class="slider" id="delayWrap" hidden>Délai par pas <span id="delayLbl">150 ms</span>
+          <input id="delay" type="range" min="20" max="1000" step="10" value="150">
+        </label>
+      </fieldset>
+
+      <div class="stats">
+        <div><span>Épisode</span><b id="lEp">–</b></div>
+        <div><span>Succès (50 derniers)</span><b id="lSucc">–</b></div>
+        <div><span>Exploration ε</span><b id="lEps">–</b></div>
+        <div><span>Perte (loss)</span><b id="lLoss">–</b></div>
+      </div>
+
+      <h2>Courbe d'apprentissage</h2>
+      <div class="legend">
+        <span><i class="sw s1"></i>Taux de succès (moyenne sur 50 épisodes)</span>
+        <span><i class="sw s2 dash"></i>Exploration ε (part de choix au hasard)</span>
+      </div>
+      <div class="chart" id="chartWrap">
+        <canvas id="chart" height="190"></canvas>
+        <div class="tip" id="chartTip" hidden></div>
+      </div>
+      <details class="table-view">
+        <summary>Voir les 20 derniers épisodes</summary>
+        <table id="epTable"><thead><tr><th>Épisode</th><th>Résultat</th><th>Étapes</th><th>Récompense</th><th>ε</th></tr></thead><tbody></tbody></table>
+      </details>
+
+      <h2>Épisode affiché</h2>
+      <p id="traceInfo" class="muted small">–</p>
+      <div class="legend">
+        <span><i class="sw s1"></i>Décision apprise</span>
+        <span><i class="sw s2"></i>Choix au hasard (exploration)</span>
+      </div>
+      <p class="muted small">À la fin, le modèle est sauvegardé puis évalué automatiquement sur les trajets de test : voir l'onglet C.</p>
+    </section>
+
+    <!-- ===================== C. RESULTS ===================== -->
+    <section id="tab-results" class="panel" hidden>
+      <p class="muted small">Tous les runs entraînés. Les chiffres viennent des trajets de test, jamais vus pendant l'entraînement.</p>
+      <table class="runs" id="runsTable">
+        <thead><tr><th>Run</th><th>Succès test</th><th>vs optimal</th><th></th></tr></thead>
+        <tbody><tr><td colspan="4" class="muted">Chargement…</td></tr></tbody>
+      </table>
+      <div id="runDetail" hidden>
+        <h2 id="rdTitle"></h2>
+        <p class="sees" id="rdSees"></p>
+        <div class="stats" id="rdStats"></div>
+        <h2>Succès selon la longueur du trajet</h2>
+        <table class="bins" id="rdBins"><thead><tr><th>Trajet optimal</th><th>Trajets</th><th>Succès</th></tr></thead><tbody></tbody></table>
+        <div class="btns">
+          <button id="rdDrive" class="primary">Faire conduire ce modèle (A)</button>
+          <button id="rdEval">Réévaluer</button>
+          <button id="rdDelete" class="danger">Supprimer</button>
+        </div>
+        <p class="hint" id="rdMsg" hidden></p>
+      </div>
+    </section>
+  </aside>
+
+  <main id="map"></main>
+
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="agent.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

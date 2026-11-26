@@ -13,7 +13,7 @@ import pandas as pd
 from tqdm import tqdm
 from typing import List, Tuple, Dict
 
-from data_loader import load_quebec_graph, preprocess_graph, create_small_graph
+from data_loader import build_graph_from_config, project_path
 from env_routing import RoutingEnv
 from agent_rl import DQNAgent
 from baseline import dijkstra_path, compute_path_metrics
@@ -53,7 +53,7 @@ def evaluate_rl_agent(env: RoutingEnv, agent: DQNAgent, start: int, goal: int,
     return path, metrics, success
 
 
-def evaluate(args):
+def evaluate(args, progress=None, G=None):
     """Main evaluation function."""
     
     print("="*60)
@@ -63,19 +63,10 @@ def evaluate(args):
     # Create output directory
     os.makedirs(os.path.dirname(args.output), exist_ok=True)
     
-    # Load graph
-    print("\n1. Loading Quebec City road network...")
-    G = load_quebec_graph(cache_path=args.graph_cache)
-    
-    # Create small graph if requested
-    if args.use_small_graph:
-        print(f"Creating {args.small_graph_nodes}-node subgraph...")
-        G = create_small_graph(G, n_nodes=args.small_graph_nodes, seed=args.seed)
-    
-    G = preprocess_graph(G,
-                        distance_weight=args.distance_weight,
-                        time_weight=args.time_weight,
-                        quality_weight=args.quality_weight)
+    # Load graph (same as training, from the saved config)
+    print("\n1. Loading road network...")
+    if G is None:
+        G = build_graph_from_config(vars(args))
     
     # Load train/test splits
     print("\n2. Loading train/test splits...")
@@ -87,7 +78,8 @@ def evaluate(args):
     print(f"Loaded {len(test_pairs)} test pairs")
     
     # Create environment
-    env = RoutingEnv(G, max_steps=args.max_steps)
+    env = RoutingEnv(G, max_steps=args.max_steps, features=args.features, no_uturn=args.no_uturn,
+                     objective=getattr(args, 'objective', None))
     
     # Load trained agent
     print("\n3. Loading trained DQN agent...")
@@ -95,7 +87,8 @@ def evaluate(args):
     # Load checkpoint to get model configuration
     import torch
     checkpoint = torch.load(args.model_path, map_location='cpu')
-    state_dim = checkpoint.get('state_dim', 9)  # Default to 9 if not saved
+    state_dim = checkpoint.get('state_dim', RoutingEnv.N_ACTION_FEATURES)
+    print(f"   Agent sees: base features + {checkpoint.get('features') or 'nothing extra'}")
     n_nodes = checkpoint.get('n_nodes', len(G.nodes()))
     
     print(f"   Model trained with state_dim={state_dim}, n_nodes={n_nodes}")
@@ -103,7 +96,7 @@ def evaluate(args):
     agent = DQNAgent(
         n_nodes=n_nodes,
         state_dim=state_dim,
-        hidden_dim=args.hidden_dim,
+        hidden_dim=checkpoint.get('hidden_dim', args.hidden_dim),
         device=args.device,
     )
     agent.load_model(args.model_path)
@@ -111,8 +104,11 @@ def evaluate(args):
     # Evaluation
     print(f"\n4. Evaluating on {len(test_pairs)} test pairs...")
     results = []
+    all_paths = []
     
-    for start, goal in tqdm(test_pairs, desc="Evaluating"):
+    for i, (start, goal) in enumerate(tqdm(test_pairs, desc="Evaluating", disable=progress is not None)):
+        if progress:
+            progress(i, len(test_pairs))
         # RL agent
         rl_path, rl_metrics, rl_success = evaluate_rl_agent(env, agent, start, goal, args.max_steps)
         
@@ -164,6 +160,9 @@ def evaluate(args):
             result['cost_ratio'] = float('nan')
         
         results.append(result)
+        all_paths.append({'start': int(start), 'goal': int(goal), 'rl_success': bool(rl_success),
+                          'rl_path': [int(n) for n in rl_path],
+                          'dijkstra_path': [int(n) for n in (dijkstra_path_nodes or [])]})
     
     # Convert to DataFrame
     df = pd.DataFrame(results)
@@ -171,6 +170,10 @@ def evaluate(args):
     # Save detailed results
     print(f"\n5. Saving results to {args.output}...")
     df.to_csv(args.output, index=False)
+    paths_file = args.output.replace('.csv', '_paths.json')
+    with open(paths_file, 'w') as f:
+        json.dump(all_paths, f)
+    print(f"Saved RL and Dijkstra paths to {paths_file}")
     
     # Compute summary statistics
     print("\n6. Computing summary statistics...")
@@ -266,13 +269,27 @@ def evaluate(args):
     return df, summary
 
 
+def args_for_run(log_dir: str, model_path: str, output: str, device: str = 'cpu'):
+    """Arguments for evaluate() rebuilt from a run's train_config.json (used by the live page)."""
+    import argparse as _ap
+    with open(os.path.join(log_dir, 'train_config.json')) as f:
+        cfg = json.load(f)
+    return _ap.Namespace(
+        graph_cache=cfg.get('graph_cache'), log_dir=log_dir, use_small_graph=cfg.get('use_small_graph', True),
+        small_graph_nodes=cfg['small_graph_nodes'], seed=cfg['seed'], distance_weight=cfg['distance_weight'],
+        time_weight=cfg['time_weight'], quality_weight=cfg['quality_weight'], model_path=model_path,
+        hidden_dim=cfg.get('hidden_dim', 128), max_steps=cfg['max_steps'], device=device, output=output,
+        features=cfg.get('features', []), city=cfg.get('city', 'tunis'), no_uturn=cfg.get('no_uturn', False),
+        objective=cfg.get('objective'))
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Evaluate DQN agent against Dijkstra baseline')
     
     # Data parameters
-    parser.add_argument('--graph-cache', type=str, default='data/quebec_graph.pkl',
+    parser.add_argument('--graph-cache', type=str, default=project_path('data', 'tunis_graph.pkl'),
                        help='Path to cached graph file')
-    parser.add_argument('--log-dir', type=str, default='results/logs',
+    parser.add_argument('--log-dir', type=str, default=project_path('results', 'logs'),
                        help='Directory containing train/test splits')
     parser.add_argument('--use-small-graph', action='store_true', default=False,
                        help='Use a subgraph for evaluation')
@@ -290,7 +307,7 @@ if __name__ == "__main__":
                        help='Weight for road quality in cost function')
     
     # Model parameters
-    parser.add_argument('--model-path', type=str, default='models/final_model.pth',
+    parser.add_argument('--model-path', type=str, default=project_path('models', 'final_model.pth'),
                        help='Path to trained model')
     parser.add_argument('--hidden-dim', type=int, default=256,
                        help='Hidden layer dimension (must match training)')
@@ -300,9 +317,30 @@ if __name__ == "__main__":
                        help='Device to use (cuda/cpu)')
     
     # Output parameters
-    parser.add_argument('--output', type=str, default='results/evaluation_results.csv',
+    parser.add_argument('--output', type=str, default=project_path('results', 'evaluation_results.csv'),
                        help='Path to save evaluation results')
     
     args = parser.parse_args()
+    args.features = []
+    args.city = 'tunis'
+    args.no_uturn = False
+    args.objective = None
+    
+    # Reuse the training config so the graph, node indices and cost weights match
+    config_path = os.path.join(args.log_dir, 'train_config.json')
+    if os.path.exists(config_path):
+        with open(config_path) as f:
+            train_cfg = json.load(f)
+        for key in ['graph_cache', 'use_small_graph', 'small_graph_nodes', 'seed',
+                    'distance_weight', 'time_weight', 'quality_weight',
+                    'hidden_dim', 'max_steps']:
+            setattr(args, key, train_cfg[key])
+        args.features = train_cfg.get('features', [])
+        args.city = train_cfg.get('city', 'tunis')
+        args.no_uturn = train_cfg.get('no_uturn', False)
+        args.objective = train_cfg.get('objective')
+        print(f"Loaded training config from {config_path}")
+    else:
+        print(f"WARNING: {config_path} not found; evaluation graph may not match training")
     
     evaluate(args)

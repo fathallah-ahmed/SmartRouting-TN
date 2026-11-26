@@ -43,6 +43,17 @@ def haversine_distance(lat1: float, lon1: float, lat2: float, lon2: float) -> fl
     return R * c
 
 
+def _cost_per_metre_lower_bound(G: nx.MultiDiGraph, weight: str) -> float:
+    """Smallest (edge cost / edge length) in the graph, cached on the graph."""
+    cache = G.graph.setdefault('_astar_h_scale', {})
+    if weight not in cache:
+        ratios = [data.get(weight, data.get('length', 1.0)) / data['length']
+                  for _, _, data in G.edges(data=True) if data.get('length', 0) > 0]
+        # 0.999 leaves margin: OSM edge length can be a hair shorter than the haversine
+        cache[weight] = 0.999 * min(ratios) if ratios else 0.0
+    return cache[weight]
+
+
 def astar_route(G: nx.MultiDiGraph, 
                 start: int, 
                 goal: int,
@@ -67,6 +78,11 @@ def astar_route(G: nx.MultiDiGraph,
     
     # Get goal coordinates for heuristic
     goal_pos = (G.nodes[goal]['y'], G.nodes[goal]['x'])
+
+    # The heuristic must be in the same units as the edge cost and never
+    # overestimate it (admissible), otherwise A* is not optimal. Straight-line
+    # metres * (smallest cost-per-metre of any edge) is a valid lower bound.
+    h_scale = _cost_per_metre_lower_bound(G, weight)
     
     # Priority queue: (f_score, g_score, node, path)
     # f_score = g_score + h_score (total estimated cost)
@@ -115,8 +131,8 @@ def astar_route(G: nx.MultiDiGraph,
             
             # Calculate heuristic (straight-line distance to goal)
             neighbor_pos = (G.nodes[neighbor]['y'], G.nodes[neighbor]['x'])
-            h_score = haversine_distance(neighbor_pos[0], neighbor_pos[1],
-                                        goal_pos[0], goal_pos[1])
+            h_score = h_scale * haversine_distance(neighbor_pos[0], neighbor_pos[1],
+                                                  goal_pos[0], goal_pos[1])
             
             # Update best path to neighbor
             g_scores[neighbor] = tentative_g_score
@@ -178,11 +194,11 @@ if __name__ == "__main__":
     # Test the A* algorithm
     print("Testing A* routing algorithm...")
     
-    from data_loader import load_quebec_graph, preprocess_graph
+    from data_loader import load_city_graph, preprocess_graph
     
     # Load graph
-    print("\nLoading Quebec City graph...")
-    G = load_quebec_graph()
+    print("\nLoading Tunis graph...")
+    G = load_city_graph()
     G = preprocess_graph(G)
     
     print(f"Graph loaded: {len(G.nodes)} nodes, {len(G.edges)} edges")

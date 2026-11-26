@@ -1,7 +1,7 @@
 """
 Training Script for DQN Route Optimization Agent
 
-This script trains a DQN agent on Quebec City's road network and saves the trained model.
+This script trains a DQN agent on the Tunis road network and saves the trained model.
 Includes train/test split and comprehensive metrics logging.
 """
 
@@ -13,7 +13,8 @@ from tqdm import tqdm
 from typing import List, Tuple, Dict
 import matplotlib.pyplot as plt
 
-from data_loader import load_quebec_graph, preprocess_graph, get_random_node_pairs, split_train_test, create_small_graph
+from data_loader import (CITIES, build_graph_from_config, city_cache_path, get_random_node_pairs,
+                         project_path, split_train_test)
 from env_routing import RoutingEnv
 from agent_rl import DQNAgent
 
@@ -90,17 +91,8 @@ def train(args):
     os.makedirs(args.log_dir, exist_ok=True)
     
     # Load and preprocess graph
-    print("\n1. Loading Quebec City road network...")
-    G = load_quebec_graph(cache_path=args.graph_cache)
-    
-    # Create subgraph (default: 10,000 nodes for optimal performance)
-    if args.use_small_graph:
-        G = create_small_graph(G, n_nodes=args.small_graph_nodes, seed=args.seed)
-    
-    G = preprocess_graph(G, 
-                        distance_weight=args.distance_weight,
-                        time_weight=args.time_weight,
-                        quality_weight=args.quality_weight)
+    print("\n1. Loading road network...")
+    G = build_graph_from_config(vars(args))
     
     # Generate train/test pairs
     print("\n2. Generating train/test node pairs...")
@@ -123,13 +115,24 @@ def train(args):
         }, f)
     print(f"Saved train/test splits to {splits_path}")
     
+    # Save the config so evaluate.py rebuilds the exact same graph
+    config_path = os.path.join(args.log_dir, 'train_config.json')
+    with open(config_path, 'w') as f:
+        json.dump(vars(args), f, indent=2)
+    print(f"Saved training config to {config_path}")
+    
     # Create environment and agent
     print("\n3. Initializing environment and agent...")
-    env = RoutingEnv(G, max_steps=args.max_steps)
+    env = RoutingEnv(G, max_steps=args.max_steps, features=args.features, no_uturn=args.no_uturn,
+                     objective=args.objective)
+    print(f"   Agent sees: base features + {args.features or 'nothing extra'} ({env.n_features} per road)")
     
     agent = DQNAgent(
         n_nodes=len(G.nodes()),
-        state_dim=9, # Added 4 coordinate features
+        state_dim=env.n_features,  # features per candidate road
+        features=env.features,
+        no_uturn=env.no_uturn,
+        objective=env.objective,
         hidden_dim=args.hidden_dim,
         learning_rate=args.learning_rate,
         gamma=args.gamma,
@@ -284,17 +287,19 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description='Train DQN agent for route optimization')
     
     # Data parameters
-    parser.add_argument('--graph-cache', type=str, default='data/quebec_graph.pkl',
-                       help='Path to cached graph file')
+    parser.add_argument('--city', type=str, default='tunis', choices=list(CITIES),
+                       help='City road network to train on (default: tunis)')
+    parser.add_argument('--graph-cache', type=str, default=None,
+                       help='Path to cached graph file (default: data/<city>_graph.pkl)')
     parser.add_argument('--use-small-graph', action='store_true', default=True,
-                       help='Use a subgraph for training (default: 5,000 nodes for better learning)')
-    parser.add_argument('--small-graph-nodes', type=int, default=5000,
-                       help='Number of nodes in subgraph (default: 5,000)')
+                       help='Use a subgraph for training (default: 500 nodes)')
+    parser.add_argument('--small-graph-nodes', type=int, default=500,
+                       help='Number of nodes in subgraph, grown from downtown Tunis (default: 500)')
     parser.add_argument('--n-pairs', type=int, default=200,
                        help='Number of node pairs to generate')
-    parser.add_argument('--min-distance', type=float, default=1000,
+    parser.add_argument('--min-distance', type=float, default=300,
                        help='Minimum distance between nodes (meters)')
-    parser.add_argument('--max-distance', type=float, default=10000,
+    parser.add_argument('--max-distance', type=float, default=2000,
                        help='Maximum distance between nodes (meters)')
     parser.add_argument('--test-ratio', type=float, default=0.2,
                        help='Ratio of pairs for testing')
@@ -310,22 +315,28 @@ if __name__ == "__main__":
                        help='Weight for road quality in cost function')
     
     # Training parameters
-    parser.add_argument('--episodes', type=int, default=1000,
+    parser.add_argument('--episodes', type=int, default=3000,
                        help='Number of training episodes')
-    parser.add_argument('--max-steps', type=int, default=500,
+    parser.add_argument('--max-steps', type=int, default=200,
                        help='Maximum steps per episode')
-    parser.add_argument('--hidden-dim', type=int, default=256,
+    parser.add_argument('--features', type=str, default='',
+                       help='Extra things the agent sees, comma-separated: direction,lookahead,visits')
+    parser.add_argument('--objective', type=str, default='distance', choices=['distance', 'time'],
+                       help='What a route costs: distance (shortest) or time (fastest, favours main roads)')
+    parser.add_argument('--no-uturn', action='store_true',
+                       help='Forbid going straight back to the previous node, except at dead ends')
+    parser.add_argument('--hidden-dim', type=int, default=128,
                        help='Hidden layer dimension')
-    parser.add_argument('--learning-rate', type=float, default=0.00005,
-                       help='Learning rate (default: 0.00005 - very conservative for stability)')
+    parser.add_argument('--learning-rate', type=float, default=0.0005,
+                       help='Learning rate (default: 0.0005)')
     parser.add_argument('--gamma', type=float, default=0.99,
                        help='Discount factor (default: 0.99)')
     parser.add_argument('--epsilon-start', type=float, default=1.0,
                        help='Initial exploration rate')
     parser.add_argument('--epsilon-end', type=float, default=0.01,
                        help='Final exploration rate')
-    parser.add_argument('--epsilon-decay', type=float, default=0.9997,
-                       help='Exploration decay rate (default: 0.9997 for slower decay)')
+    parser.add_argument('--epsilon-decay', type=float, default=None,
+                       help='Per-episode exploration decay (default: auto, reaches epsilon-end at 60%% of episodes)')
     parser.add_argument('--buffer-capacity', type=int, default=50000,
                        help='Replay buffer capacity (default: 50000)')
     parser.add_argument('--batch-size', type=int, default=64,
@@ -336,13 +347,24 @@ if __name__ == "__main__":
                        help='Device to use (cuda/cpu)')
     
     # Output parameters
-    parser.add_argument('--model-dir', type=str, default='models',
+    parser.add_argument('--model-dir', type=str, default=project_path('models'),
                        help='Directory to save models')
-    parser.add_argument('--log-dir', type=str, default='results/logs',
+    parser.add_argument('--log-dir', type=str, default=project_path('results', 'logs'),
                        help='Directory to save logs')
-    parser.add_argument('--checkpoint-freq', type=int, default=500,
+    parser.add_argument('--checkpoint-freq', type=int, default=1000,
                        help='Checkpoint save frequency (episodes)')
     
     args = parser.parse_args()
+    args.features = RoutingEnv.normalize_features(args.features)
+    if args.graph_cache is None:
+        args.graph_cache = city_cache_path(args.city)
+    # The objective decides the edge cost used by Dijkstra and by the reward
+    if args.objective == 'time':
+        args.distance_weight, args.time_weight, args.quality_weight = 0.0, 1.0, 0.0
+    for key in ['graph_cache', 'model_dir', 'log_dir']:
+        setattr(args, key, os.path.abspath(getattr(args, key)))
+    
+    if args.epsilon_decay is None:
+        args.epsilon_decay = (args.epsilon_end / args.epsilon_start) ** (1.0 / (0.6 * args.episodes))
     
     train(args)
