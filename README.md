@@ -14,8 +14,10 @@ pip install -r requirements.txt
 python src/live_server.py
 ```
 
-Then open **http://localhost:8000**. The Tunis map is downloaded from OpenStreetMap the first
-time it is needed and cached in `data/`.
+Then open **http://localhost:8000**. The repository already contains the maps (Tunis,
+La Marsa and other areas), the trained models and their evaluations, so you can drive the
+agents (tab A) and browse the results (tab C) right away, without downloading or training.
+New areas you add are downloaded from OpenStreetMap once and cached in `data/`.
 
 ## 🗺️ The web page
 
@@ -172,7 +174,8 @@ src/baseline.py, astar_routing.py   Dijkstra / A*
 web/                      The page (index.html, app.js, agent.js, style.css)
 tools/check_js_agent.js   Browser agent vs Python check
 docs/screenshots/         README images
-data/, models/, results/  Downloaded maps, trained models, run outputs (not versioned)
+data/                     Road networks (Tunis + added areas), included
+models/, results/         Trained models, their configs, test trips and evaluations, included
 ```
 
 ## 📄 License
